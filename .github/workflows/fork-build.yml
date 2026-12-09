@@ -47,10 +47,11 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      - name: Install verified Capricorn runtime
+      - name: Install verified Capricorn runtime (optional)
+        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
         run: yarn install:capricorn-runtime
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN || secrets.ACCESS_TOKEN || github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
       - name: Setup
         run: yarn setup
@@ -114,10 +115,11 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      - name: Install verified Capricorn runtime
+      - name: Install verified Capricorn runtime (optional)
+        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
         run: yarn install:capricorn-runtime
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN || secrets.ACCESS_TOKEN || github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
       - name: Setup
         run: yarn setup
@@ -168,10 +170,11 @@ jobs:
       - name: Install dependencies
         run: yarn install --immutable
 
-      - name: Install verified Capricorn runtime
+      - name: Install verified Capricorn runtime (optional)
+        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
         run: yarn install:capricorn-runtime
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN || secrets.ACCESS_TOKEN || github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
       - name: Setup
         run: yarn setup
