@@ -48,8 +48,13 @@ jobs:
         run: yarn install --immutable
 
       - name: Install verified Capricorn runtime (optional)
-        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
-        run: yarn install:capricorn-runtime
+        shell: pwsh
+        run: |
+          if ($env:NODE_AUTH_TOKEN) {
+            yarn install:capricorn-runtime
+          } else {
+            Write-Host "Skipping optional capricorn-runtime (CAPRICORN_READ_TOKEN not set)"
+          }
         env:
           NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
@@ -116,8 +121,13 @@ jobs:
         run: yarn install --immutable
 
       - name: Install verified Capricorn runtime (optional)
-        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
-        run: yarn install:capricorn-runtime
+        shell: pwsh
+        run: |
+          if ($env:NODE_AUTH_TOKEN) {
+            yarn install:capricorn-runtime
+          } else {
+            Write-Host "Skipping optional capricorn-runtime (CAPRICORN_READ_TOKEN not set)"
+          }
         env:
           NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
@@ -171,8 +181,13 @@ jobs:
         run: yarn install --immutable
 
       - name: Install verified Capricorn runtime (optional)
-        if: ${{ secrets.CAPRICORN_READ_TOKEN != '' }}
-        run: yarn install:capricorn-runtime
+        shell: pwsh
+        run: |
+          if ($env:NODE_AUTH_TOKEN) {
+            yarn install:capricorn-runtime
+          } else {
+            Write-Host "Skipping optional capricorn-runtime (CAPRICORN_READ_TOKEN not set)"
+          }
         env:
           NODE_AUTH_TOKEN: ${{ secrets.CAPRICORN_READ_TOKEN }}
 
