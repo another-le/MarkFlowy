@@ -8,6 +8,26 @@ export interface OutlineSnapshot {
   headingCount: number
 }
 
+export interface OutlineCollapsedState {
+  headingCount: number
+  entries: readonly { index: number; depth: number }[]
+}
+
+function mapCollapsedState(
+  state: OutlineCollapsedState,
+  headings: readonly { id: string; depth: number }[],
+  branchIds: ReadonlySet<string>,
+): Set<string> | null {
+  if (headings.length !== state.headingCount) return null
+  const mapped = new Set<string>()
+  for (const entry of state.entries) {
+    const target = headings[entry.index]
+    if (!target || target.depth !== entry.depth) return null
+    if (branchIds.has(target.id)) mapped.add(target.id)
+  }
+  return mapped
+}
+
 /** View-only state follows the live editor and never writes into Markdown. */
 export class OutlineSession {
   private snapshot: OutlineSnapshot = { collapsedIds: new Set(), headingCount: 0 }
@@ -15,6 +35,8 @@ export class OutlineSession {
   private positions = new Map<string, number>()
   private sourceDocument?: Text
   private sourceChanges: ChangeDesc | null = null
+  private headingLayout: readonly { id: string; depth: number }[] = []
+  private pendingRestore: OutlineCollapsedState | null = null
   private branchIds = new Set<string>()
   private unsubscribeSource?: () => void
   private unsubscribeLifetime?: () => void
@@ -53,11 +75,25 @@ export class OutlineSession {
   }
 
   refresh(headings: readonly IHeadingData[], sourcePositions?: ReadonlyMap<string, number>) {
+    this.headingLayout = headings.map((heading) => ({ id: heading.id, depth: heading.depth }))
     this.branchIds = new Set(
       headings.filter((heading, index) => (headings[index + 1]?.depth ?? 0) > heading.depth)
         .map((heading) => heading.id),
     )
     let collapsed = this.snapshot.collapsedIds
+    if (this.pendingRestore) {
+      const restored = mapCollapsedState(this.pendingRestore, this.headingLayout, this.branchIds)
+      this.pendingRestore = null
+      if (restored) {
+        if (sourcePositions) {
+          this.positions = new Map(sourcePositions)
+          this.sourceDocument = this.source?.cm.state?.doc
+          this.sourceChanges = null
+        }
+        this.publish(restored, headings.length)
+        return
+      }
+    }
     if (sourcePositions) {
       const idsByPosition = new Map([...sourcePositions].map(([id, pos]) => [pos, id]))
       const document = this.source?.cm.state?.doc
@@ -103,6 +139,28 @@ export class OutlineSession {
     this.publish(new Set([...ids].filter((id) => this.branchIds.has(id))))
   }
 
+  exportCollapsedState(): OutlineCollapsedState | null {
+    if (!this.headingLayout.length) return null
+    const collapsedIds = this.snapshot.collapsedIds
+    const entries: { index: number; depth: number }[] = []
+    for (let index = 0; index < this.headingLayout.length; index++) {
+      const heading = this.headingLayout[index]
+      if (collapsedIds.has(heading.id)) {
+        entries.push({ index, depth: heading.depth })
+      }
+    }
+    return { headingCount: this.headingLayout.length, entries }
+  }
+
+  restoreCollapsedState(state: OutlineCollapsedState) {
+    if (this.headingLayout.length > 0) {
+      const mapped = mapCollapsedState(state, this.headingLayout, this.branchIds)
+      if (mapped) this.publish(mapped)
+      return
+    }
+    this.pendingRestore = state
+  }
+
   watchLifetime(subscribe: (listener: () => void) => () => void, isCurrent: () => boolean, onInvalidated: () => void) {
     if (this.unsubscribeLifetime) return
     this.unsubscribeLifetime = subscribe(() => {
@@ -120,6 +178,22 @@ export class OutlineSession {
 }
 
 const sessions = new WeakMap<object, OutlineSession>()
+const modeHandoffs = new Map<string, OutlineCollapsedState>()
+
+export function saveOutlineModeHandoff(fileId: string, owner: object) {
+  const state = sessions.get(owner)?.exportCollapsedState()
+  if (state) modeHandoffs.set(fileId, state)
+}
+
+export function takeOutlineModeHandoff(fileId: string): OutlineCollapsedState | undefined {
+  const state = modeHandoffs.get(fileId)
+  if (state) modeHandoffs.delete(fileId)
+  return state
+}
+
+export function clearOutlineModeHandoff(fileId: string) {
+  modeHandoffs.delete(fileId)
+}
 
 export function releaseOutlineSession(owner: object) {
   sessions.get(owner)?.dispose()

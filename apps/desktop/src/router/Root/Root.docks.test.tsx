@@ -82,6 +82,9 @@ const resizeObservers = new Map<
 // happy-dom has no flex layout. Supply only geometry and resize notifications;
 // keep the real panel library's constraints, hit testing and input handlers.
 function getLayoutRect(element: HTMLElement): DOMRect {
+  if (element.hasAttribute('data-separator') && getComputedStyle(element).display === 'none') {
+    return new DOMRect(0, 0, 0, 0)
+  }
   if (!element.matches('[data-panel], [data-separator]')) {
     return new DOMRect(0, 0, windowWidth, 800)
   }
@@ -275,7 +278,8 @@ describe('Root dock resizing', () => {
     for (const side of ['left', 'right'] as const) {
       expect(panel(side).offsetWidth).toBe(0)
       expect(panel(side).hasAttribute('inert')).toBe(true)
-      expect(getComputedStyle(separator(side)).display).toBe('none')
+      expect(getComputedStyle(separator(side)).visibility).toBe('hidden')
+      expect(separator(side).offsetWidth).toBe(0)
       const group = panel(side).parentElement!
       const clientX = side === 'left' ? 1 : windowWidth - 1
       fireEvent.pointerDown(group, {
@@ -309,7 +313,8 @@ describe('Root dock resizing', () => {
 
       await toggle(side)
       expect(panel(side).offsetWidth).toBe(0)
-      expect(getComputedStyle(separator(side)).display).toBe('none')
+      expect(getComputedStyle(separator(side)).visibility).toBe('hidden')
+      expect(separator(side).offsetWidth).toBe(0)
       await toggle(side)
       expect(panel(side).offsetWidth).toBeCloseTo(Math.round(resizedWidth), 0)
       expect(screen.getByLabelText(side === 'left' ? 'Explorer state' : 'TOC state')).toBe(input)
@@ -343,7 +348,8 @@ describe('Root dock resizing', () => {
       expect(useLayoutStore.getState()[side === 'left' ? 'leftBar' : 'rightBar'].visible).toBe(
         false,
       )
-      expect(getComputedStyle(handle).display).toBe('none')
+      expect(getComputedStyle(handle).visibility).toBe('hidden')
+      expect(handle.offsetWidth).toBe(0)
 
       // A new drag from the window edge must not pull the hidden dock back out.
       fireEvent.pointerDown(panel(side).parentElement!, {
@@ -551,7 +557,8 @@ describe('Root custom Dock placement', () => {
     expect(useLayoutStore.getState().rightBar).toMatchObject({ activePanelId: null, visible: false })
     expect(panel('right').offsetWidth).toBe(0)
     expect(panel('right').hasAttribute('inert')).toBe(true)
-    expect(getComputedStyle(separator('right')).display).toBe('none')
+    expect(getComputedStyle(separator('right')).visibility).toBe('hidden')
+    expect(separator('right').offsetWidth).toBe(0)
     expect(screen.getAllByRole('separator')).toHaveLength(1)
     await toggle('right')
     expect(panel('right').offsetWidth).toBe(0)
@@ -589,5 +596,49 @@ describe('Root custom Dock placement', () => {
     expect(panel('left').getAttribute('aria-label')).toBe('sidebar.explorer')
     expect(panel('left').offsetWidth).toBeCloseTo(240, 0)
     expect(panel('right').getAttribute('aria-label')).toBe('sidebar.bookmarks')
+  })
+
+  it('keeps the left dock resizable by pointer when the right dock is hidden or emptied', async () => {
+    await renderLayout()
+    act(() => {
+      useLayoutStore.getState().moveDockPanel('toc', 'left')
+      useLayoutStore.getState().moveDockPanel('ai', 'left')
+    })
+    notifyResize()
+    expect(panel('right').offsetWidth).toBe(0)
+    expect(separator('right').offsetLeft).toBe(windowWidth)
+
+    const dragSide = (side: 'left' | 'right', delta: number) => {
+      const handle = separator(side)
+      const start = handle.getBoundingClientRect().x
+      fireEvent.pointerDown(handle, {
+        pointerType: 'mouse',
+        button: 0,
+        buttons: 1,
+        clientX: start,
+        clientY: 100,
+      })
+      fireEvent.pointerMove(document, { buttons: 1, clientX: start + delta, clientY: 100 })
+      fireEvent.pointerUp(document)
+      notifyResize()
+    }
+
+    const initialLeft = panel('left').offsetWidth
+    dragSide('left', 40)
+    expect(panel('left').offsetWidth).toBeCloseTo(initialLeft + 40, 0)
+
+    // Move TOC to right and back to left; both sides stay draggable.
+    act(() => useLayoutStore.getState().moveDockPanel('toc', 'right'))
+    notifyResize()
+    const initialRight = panel('right').offsetWidth
+    dragSide('right', -40)
+    expect(panel('right').offsetWidth).toBeCloseTo(initialRight + 40, 0)
+
+    act(() => useLayoutStore.getState().moveDockPanel('toc', 'left'))
+    notifyResize()
+    expect(panel('right').offsetWidth).toBe(0)
+    const leftBeforeSecondDrag = panel('left').offsetWidth
+    dragSide('left', 30)
+    expect(panel('left').offsetWidth).toBeCloseTo(leftBeforeSecondDrag + 30, 0)
   })
 })

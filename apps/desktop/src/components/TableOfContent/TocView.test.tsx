@@ -1249,6 +1249,68 @@ describe('Capricorn outline click ownership', () => {
     await act(async () => harness.refresh.mock.lastCall![0].newHeadings[0].onClick())
     expect(runtime.editor.headings.jumpTo).toHaveBeenCalledExactlyOnceWith('first', { offset: 100 })
   })
+
+  it('keeps the clicked heading active across jump scroll offset until manual scroll or caret movement', async () => {
+    vi.useFakeTimers()
+    const { pane, input } = createCursorEditorPane()
+    const runtime = createCursorOutlineRuntime()
+    setCapricornEditor('file', runtime.editor)
+    const { getByTestId } = render(<TocView />)
+    act(() => vi.runAllTimers())
+    expect(getByTestId('active-heading').textContent).toBe('first')
+
+    // Jumping with offset: 100 can leave the preceding section at the top viewport probe.
+    runtime.setViewport(0)
+    await act(async () => {
+      harness.refresh.mock.lastCall![0].newHeadings[1].onClick()
+      pane.dispatchEvent(new Event('scroll'))
+      await Promise.resolve()
+      vi.runAllTimers()
+    })
+    expect(runtime.editor.headings.jumpTo).toHaveBeenCalledExactlyOnceWith('second', { offset: 100 })
+    expect(getByTestId('active-heading').textContent).toBe('second')
+
+    // Manual scroll returns ownership to viewport calculation.
+    act(() => {
+      pane.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }))
+      pane.dispatchEvent(new Event('scroll'))
+      vi.runAllTimers()
+    })
+    expect(getByTestId('active-heading').textContent).toBe('first')
+
+    // Clicking again pins the target heading until editor caret movement takes over.
+    await act(async () => {
+      harness.refresh.mock.lastCall![0].newHeadings[1].onClick()
+      await Promise.resolve()
+      vi.runAllTimers()
+    })
+    expect(getByTestId('active-heading').textContent).toBe('second')
+
+    act(() => {
+      input.focus()
+      runtime.moveSelection(0, 1)
+      vi.runAllTimers()
+    })
+    expect(getByTestId('active-heading').textContent).toBe('first')
+  })
+
+  it('falls back to viewport tracking when jumpTo reports failure', async () => {
+    vi.useFakeTimers()
+    createCursorEditorPane()
+    const runtime = createCursorOutlineRuntime()
+    vi.mocked(runtime.editor.headings.jumpTo).mockResolvedValueOnce(false)
+    setCapricornEditor('file', runtime.editor)
+    const { getByTestId } = render(<TocView />)
+    act(() => vi.runAllTimers())
+    expect(getByTestId('active-heading').textContent).toBe('first')
+
+    await act(async () => {
+      harness.refresh.mock.lastCall![0].newHeadings[1].onClick()
+      await Promise.resolve()
+      vi.runAllTimers()
+    })
+    expect(getByTestId('active-heading').textContent).toBe('first')
+  })
 })
 
 it('releases outline subscriptions and queued scans across 100 rapid document lifecycles', () => {

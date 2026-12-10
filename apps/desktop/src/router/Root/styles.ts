@@ -102,8 +102,18 @@ export const StyleSeparator = styled(Separator)`
     var(--mf-motion-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
   position: relative;
 
+  /* Keep hidden separators in flex flow at 0px so react-resizable-panels'
+     offsetLeft ordering never sorts a display:none right separator ahead of
+     the left panel and poisons the left resize handle. */
   &[data-mf-hidden] {
-    display: none;
+    width: 0;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+    background-color: transparent;
   }
 
   &:focus-visible {

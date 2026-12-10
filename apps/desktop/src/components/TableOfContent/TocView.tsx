@@ -40,20 +40,38 @@ import { TocViewContainer } from './styles'
 import { scheduleOutlineAfterPaint } from './scheduleOutlineAfterPaint'
 import { findSourceViewportHeading } from './sourceViewportHeading'
 import { subscribeOutlineScrollIntent, subscribeSourceOutline } from './outlineTracking'
-import { getOutlineSession, releaseOutlineSession, type OutlineSession, type OutlineSnapshot } from './outlineSession'
+import {
+  clearOutlineModeHandoff,
+  getOutlineSession,
+  releaseOutlineSession,
+  saveOutlineModeHandoff,
+  takeOutlineModeHandoff,
+  type OutlineSession,
+  type OutlineSnapshot,
+} from './outlineSession'
 import { OUTLINE_COLLAPSE_ALL, OUTLINE_EXPAND_ALL, registerOutlineCommands } from './outlineCommands'
 
 const emptyOutlineSnapshot: OutlineSnapshot = { collapsedIds: new Set(), headingCount: 0 }
 
 function acquireOutlineSession(owner: object, fileId: string, mode: string, source?: MfCodemirrorView) {
   const session = getOutlineSession(owner, fileId, mode, source)
+  const handoff = takeOutlineModeHandoff(fileId)
+  if (handoff) session.restoreCollapsedState(handoff)
   session.watchLifetime((listener) => {
     const unsubscribeEditor = source ? subscribeSourceCodeEditors(listener) : subscribeCapricornEditors(listener)
     const unsubscribeMode = useEditorViewTypeStore.subscribe?.(listener)
     return () => { unsubscribeEditor(); unsubscribeMode?.() }
   }, () => useEditorViewTypeStore.getState().editorViewTypeMap.get(fileId) === mode &&
     (source ? sourceCodeCodemirrorViewMap.get(fileId) : getCapricornEditor(fileId)) === owner,
-  () => releaseOutlineSession(owner))
+  () => {
+    const nextMode = useEditorViewTypeStore.getState().editorViewTypeMap.get(fileId)
+    if (nextMode && nextMode !== mode && isMarkdownFile(fileId)) {
+      saveOutlineModeHandoff(fileId, owner)
+    } else {
+      clearOutlineModeHandoff(fileId)
+    }
+    releaseOutlineSession(owner)
+  })
   return session
 }
 
@@ -164,7 +182,8 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
     changes: ChangeDesc | null
   } | null>(null)
   const [sourceOutlineEditor, setSourceOutlineEditor] = useState<MfCodemirrorView | null>(null)
-  const activeHeadingSourceRef = useRef<'viewport' | 'selection'>('viewport')
+  const activeHeadingSourceRef = useRef<'viewport' | 'selection' | 'jump'>('viewport')
+  const jumpedHeadingIdRef = useRef<string | null>(null)
   const headingIntentRef = useRef(0)
   const capricornOutlineRef = useRef<{
     id: string
@@ -207,16 +226,20 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
 
   useEffect(() => {
     activeHeadingSourceRef.current = 'viewport'
+    jumpedHeadingIdRef.current = null
     headingIntentRef.current++
   }, [activeId, activeViewType, capricornEditor, sourceEditor])
 
   useEffect(() => () => {
     if (!activeId) return
     const mode = useEditorViewTypeStore.getState().editorViewTypeMap.get(activeId)
+    const isModeSwitch = Boolean(mode && mode !== activeViewType && isMarkdownFile(activeId))
     if (sourceEditor && (mode !== activeViewType || sourceCodeCodemirrorViewMap.get(activeId) !== sourceEditor)) {
+      if (isModeSwitch) saveOutlineModeHandoff(activeId, sourceEditor)
       releaseOutlineSession(sourceEditor)
     }
     if (capricornEditor && (mode !== activeViewType || getCapricornEditor(activeId) !== capricornEditor)) {
+      if (isModeSwitch) saveOutlineModeHandoff(activeId, capricornEditor)
       releaseOutlineSession(capricornEditor)
     }
   }, [activeId, activeViewType, sourceEditor, capricornEditor])
@@ -244,6 +267,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
     sourceOutlineRef.current = null
     setSourceOutlineEditor(null)
     activeHeadingSourceRef.current = 'viewport'
+    jumpedHeadingIdRef.current = null
     headingIntentRef.current++
     sourceScrollElRef.current = null
     setSourceScrollEl(null)
@@ -297,6 +321,14 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
         getCapricornEditor(currentActiveId) !== outline.editor
       )
         return null
+      if (activeHeadingSourceRef.current === 'jump') {
+        const jumpedId = jumpedHeadingIdRef.current
+        if (jumpedId && outline.headings.some((heading) => heading.id === jumpedId)) {
+          return jumpedId
+        }
+        activeHeadingSourceRef.current = 'viewport'
+        jumpedHeadingIdRef.current = null
+      }
       return activeHeadingSourceRef.current === 'selection' && viewType === EditorViewType.WYSIWYG
         ? (outline.editor.getSelectionHeadingId?.(outline.headings) ?? null)
         : (outline.editor.getActiveHeadingId?.(outline.headings, scrollEl) ?? null)
@@ -416,11 +448,26 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
             htmlNode: null,
             onClick: () => {
               if (!isCurrentEditor()) return
-              activeHeadingSourceRef.current = 'viewport'
-              headingIntentRef.current++
-              void editor.headings.jumpTo(heading.id, { offset: 100 }).then(() => {
-                if (isCurrentEditor()) scheduleActiveHeadingUpdateRef.current()
-              })
+              activeHeadingSourceRef.current = 'jump'
+              jumpedHeadingIdRef.current = heading.id
+              const intent = ++headingIntentRef.current
+              scheduleActiveHeadingUpdateRef.current()
+              void editor.headings.jumpTo(heading.id, { offset: 100 }).then(
+                (jumped) => {
+                  if (!isCurrentEditor() || headingIntentRef.current !== intent) return
+                  if (jumped === false) {
+                    activeHeadingSourceRef.current = 'viewport'
+                    jumpedHeadingIdRef.current = null
+                  }
+                  scheduleActiveHeadingUpdateRef.current()
+                },
+                () => {
+                  if (!isCurrentEditor() || headingIntentRef.current !== intent) return
+                  activeHeadingSourceRef.current = 'viewport'
+                  jumpedHeadingIdRef.current = null
+                  scheduleActiveHeadingUpdateRef.current()
+                },
+              )
             },
           } as IHeadingData
         })
@@ -566,6 +613,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
                   })
                   codemirrorView.cm.focus()
                   activeHeadingSourceRef.current = 'selection'
+                  jumpedHeadingIdRef.current = null
                   headingIntentRef.current++
                   scheduleActiveHeadingUpdateRef.current()
                 },
@@ -619,6 +667,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
     const handleScroll = () => scheduleActiveHeadingUpdate()
     const unsubscribeIntent = subscribeOutlineScrollIntent(wysiwygScrollEl, () => {
       activeHeadingSourceRef.current = 'viewport'
+      jumpedHeadingIdRef.current = null
       headingIntentRef.current++
     })
     wysiwygScrollEl.addEventListener('scroll', handleScroll, { passive: true })
@@ -655,6 +704,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
     const unsubscribeIntents = scrollTargets.map((target) =>
       subscribeOutlineScrollIntent(target, () => {
         activeHeadingSourceRef.current = 'viewport'
+        jumpedHeadingIdRef.current = null
         headingIntentRef.current++
       }),
     )
@@ -724,6 +774,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
         pendingSelectionIntent = null
         if (!capricornEditor.resume?.capture()) return
         activeHeadingSourceRef.current = 'selection'
+        jumpedHeadingIdRef.current = null
         updateActiveHeadingId()
       })
     }
@@ -794,6 +845,7 @@ export const TocView = ({ variant = 'sidebar' }: TocViewProps) => {
         (update.docChanged || !update.startState.selection.eq(update.state.selection))
       ) {
         activeHeadingSourceRef.current = 'selection'
+        jumpedHeadingIdRef.current = null
         headingIntentRef.current++
         scheduleActiveHeadingUpdate()
       }

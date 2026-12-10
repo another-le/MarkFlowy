@@ -4,7 +4,14 @@ import { EditorView } from '@codemirror/view'
 import type { IHeadingData } from '@markflowy/interface'
 import type { MfCodemirrorView } from 'rme'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getOutlineSession, OutlineSession } from './outlineSession'
+import {
+  clearOutlineModeHandoff,
+  getOutlineSession,
+  OutlineSession,
+  releaseOutlineSession,
+  saveOutlineModeHandoff,
+  takeOutlineModeHandoff,
+} from './outlineSession'
 
 const views: EditorView[] = []
 afterEach(() => {
@@ -115,5 +122,92 @@ describe('outline fold session', () => {
     refresh()
     expect(session.getSnapshot().collapsedIds.size).toBe(0)
     session.dispose()
+  })
+
+  it('preserves collapsed headings across WYSIWYG and Source Code mode switches with different heading IDs', () => {
+    const doc = '# One\n## Child 1\n# Two\n## Child 2\n# Three\n## Child 3'
+    const wysiwygEditor = {}
+    const wysiwygSession = getOutlineSession(wysiwygEditor, 'doc-1', 'wysiwyg')
+    wysiwygSession.refresh([
+      { id: 'cap-0', depth: 1, value: 'One', htmlNode: null },
+      { id: 'cap-1', depth: 2, value: 'Child 1', htmlNode: null },
+      { id: 'cap-2', depth: 1, value: 'Two', htmlNode: null },
+      { id: 'cap-3', depth: 2, value: 'Child 2', htmlNode: null },
+      { id: 'cap-4', depth: 1, value: 'Three', htmlNode: null },
+      { id: 'cap-5', depth: 2, value: 'Child 3', htmlNode: null },
+    ])
+    wysiwygSession.setCollapsedIds(new Set(['cap-0', 'cap-4']))
+    saveOutlineModeHandoff('doc-1', wysiwygEditor)
+    releaseOutlineSession(wysiwygEditor)
+
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    const view = new EditorView({ state: EditorState.create({ doc }) })
+    views.push(view)
+    const source = { cm: view, isDestroyed: false } as unknown as MfCodemirrorView
+    const sourceSessionInstance = getOutlineSession(source, 'doc-1', 'sourceCode', source)
+    const handoff = takeOutlineModeHandoff('doc-1')
+    expect(handoff).toBeDefined()
+    expect(takeOutlineModeHandoff('doc-1')).toBeUndefined()
+    sourceSessionInstance.restoreCollapsedState(handoff!)
+
+    const refreshSource = () => {
+      const next = [...view.state.doc.toString().matchAll(/^(#+) (.+)$/gm)].map((match) => ({
+        id: `heading-${match.index}`, depth: match[1].length, value: match[2], htmlNode: null,
+      }))
+      sourceSessionInstance.refresh(next, new Map(next.map((heading) => [heading.id, Number(heading.id.slice(8))])))
+    }
+    refreshSource()
+
+    const threePos = doc.indexOf('# Three')
+    expect([...sourceSessionInstance.getSnapshot().collapsedIds]).toEqual(['heading-0', `heading-${threePos}`])
+
+    // Subsequent edits in Source Code mode still track the restored folds.
+    const prefix = 'Intro\n'
+    view.dispatch({ changes: { from: 0, insert: prefix } })
+    refreshSource()
+    expect([...sourceSessionInstance.getSnapshot().collapsedIds]).toEqual([
+      `heading-${prefix.length}`,
+      `heading-${threePos + prefix.length}`,
+    ])
+
+    // Switching back to WYSIWYG restores the folds onto new Capricorn block keys.
+    saveOutlineModeHandoff('doc-1', source)
+    releaseOutlineSession(source)
+    const nextWysiwygEditor = {}
+    const nextWysiwygSession = getOutlineSession(nextWysiwygEditor, 'doc-1', 'wysiwyg')
+    nextWysiwygSession.restoreCollapsedState(takeOutlineModeHandoff('doc-1')!)
+    nextWysiwygSession.refresh([
+      { id: 'new-0', depth: 1, value: 'One', htmlNode: null },
+      { id: 'new-1', depth: 2, value: 'Child 1', htmlNode: null },
+      { id: 'new-2', depth: 1, value: 'Two', htmlNode: null },
+      { id: 'new-3', depth: 2, value: 'Child 2', htmlNode: null },
+      { id: 'new-4', depth: 1, value: 'Three', htmlNode: null },
+      { id: 'new-5', depth: 2, value: 'Child 3', htmlNode: null },
+    ])
+    expect([...nextWysiwygSession.getSnapshot().collapsedIds]).toEqual(['new-0', 'new-4'])
+    releaseOutlineSession(nextWysiwygEditor)
+  })
+
+  it('ignores a mode handoff when heading structure mismatches or is cleared', () => {
+    const editor = {}
+    const session = getOutlineSession(editor, 'doc-2', 'wysiwyg')
+    session.refresh(headings([1, 2, 1, 2]))
+    session.setCollapsedIds(new Set(['heading-0']))
+    saveOutlineModeHandoff('doc-2', editor)
+    releaseOutlineSession(editor)
+
+    const mismatched = getOutlineSession({}, 'doc-2', 'sourceCode')
+    mismatched.restoreCollapsedState(takeOutlineModeHandoff('doc-2')!)
+    mismatched.refresh(headings([2, 2, 1, 2]))
+    expect(mismatched.getSnapshot().collapsedIds.size).toBe(0)
+
+    const editor2 = {}
+    const session2 = getOutlineSession(editor2, 'doc-2', 'wysiwyg')
+    session2.refresh(headings([1, 2]))
+    session2.setCollapsedIds(new Set(['heading-0']))
+    saveOutlineModeHandoff('doc-2', editor2)
+    clearOutlineModeHandoff('doc-2')
+    expect(takeOutlineModeHandoff('doc-2')).toBeUndefined()
+    releaseOutlineSession(editor2)
   })
 })
