@@ -1,0 +1,67 @@
+name: Windows OSS CI
+
+on:
+  push:
+    branches:
+      - fix/outline-and-dock-resize
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Build workspaces and desktop frontend
+        run: yarn turbo build --filter=!@markflowy/web --concurrency=2
+
+      - name: Check desktop types
+        run: yarn workspace @markflowy/desktop build:types
+
+      - name: Run outline and dock unit tests (OSS)
+        run: |
+          yarn workspace @markflowy/desktop test src/components/TableOfContent/outlineSession.test.ts src/components/EditorArea/capricornHeadingViewport.test.ts src/router/Root/Root.docks.test.tsx
+          yarn workspace @markflowy/desktop test src/components/TableOfContent/TocView.test.tsx -t "Capricorn outline click ownership"
+
+      - name: Build Windows Tauri installer (OSS, unsigned)
+        shell: bash
+        run: >
+          yarn workspace @markflowy/desktop tauri build
+          --bundles nsis
+          --no-sign
+          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          --features custom-protocol
+          --ci -- --locked
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: markflowy-windows-oss-installer
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/*/release/bundle/nsis/*.exe
+          retention-days: 7
+          if-no-files-found: error
